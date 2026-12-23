@@ -1,0 +1,212 @@
+# Parameters for ros2_bridge.py   (run with: --ros-args --params-file bridge/bridge_params.yaml)
+#
+# Write every number in a list as a decimal: ROS 2 rejects mixed lists like [0, 0, 0.6, ...]. See bridge/README.md.
+#
+# Every value is checked at start-up. A number that is text, true/false, NaN or out of range, a true/false setting that
+# is not true or false, a mount that is not 6 numbers, or a topic name ROS would refuse, stops the bridge with ONE line
+# ("av_viz_bridge: cannot start: rate_hz: 'fast' is not valid; use a number from 0.1 to 1000") and exit code 2.
+# The exceptions are the labels.* settings other than labels.enabled: a bad value there only turns the camera labels off
+# (or, for unconfirmed / miss_limit, falls back to the default), with the reason in the log. The same holds for the
+# ground.* settings: a bad ground.enabled leaves the ground layer off, a bad ground.rate_hz uses 2.0, and the log says so.
+# The structures.* settings behave like that too: a bad structures.enabled leaves the layer off, a bad number uses its default.
+# So does lidar_objects.vehicle_evidence: a bad value is logged and true (the default) is used.
+# So do the crowns.* settings.
+# So do the tracker.* settings: a bad tracker.foliage_tidy switches the foliage tidy off, a bad number uses its default (a bad tracker.grey_gate leaves the grey gate ON).
+#
+# FOUR BEHAVIOURS ARE ON BY DEFAULT, each with an off switch (none has been tried on a real vehicle):
+#   * a vehicle label (car / suv / van / truck / bus) is earned, not given: lidar_objects.vehicle_gate + vehicle_evidence + vehicle_evidence_time. For about 0.5 to 1 s
+#     after a vehicle comes into view (longer when it parks within 0.6 m of something) it is drawn as the part of it that is seen (a tree / bush / structure / pole /
+#     unknown box) or not at all. Off: lidar_objects.vehicle_evidence_time: false (label at once), lidar_objects.vehicle_evidence: false, lidar_objects.vehicle_gate: false.
+#   * trees are tracked as crowns of a crown map, one box per crown (crowns.*). They appear after about 3 to 5 s. Off: crowns.enabled: false.
+#   * the tracker tidies foliage tracks and limits the objects per message (tracker.*). Off: tracker.foliage_tidy: false (the limit: tracker.max_objects: 0).
+#   * a grey box (an 'unknown' box, or a 'structure' box under 3 m) is drawn only when it has earned it (tracker.grey_gate): enough points, alive for 0.5 to 1.5 s (half in the car's path, and at most a
+#     quarter of the time the car needs to reach it), not hanging in the air, not a piece of a person, tree, building outline or wall, touching grey boxes merged. In the simulator a real unknown object
+#     showed up later than without the gate (median about 0.7 s, up to 2.1 s at 20 m beside the road) and a small object within about 1 m of a wall was shown 91% as often; kerbs, bins and planters may be
+#     hidden. No real obstacle was ever seen; the thresholds (fixed in grey_gate.py, GreyCfg) come from two recordings and the simulator with no held-out set.
+#     Off: tracker.grey_gate: false (every grey box the detector makes is drawn, as before). Sooner: a smaller tracker.grey_age (more fragments are drawn; how many was not measured).
+# The viewer draws every tree / bush box as one bounded crown, or a row of crowns for a wide box, with no footprint plate (see docs/01-viewer.md; ?foliage=clean|messy|off is for its simulator).
+#
+# SETUP THIS FILE IS WRITTEN FOR: one Livox MID-360 and ONE ZED X One GS (a mono camera). The ZED then gives images only,
+# so objects, ego speed and the predicted path all come from the LiDAR. For a stereo / virtual-stereo ZED set
+# zed.objects_enabled: true to add its detections.
+#
+# EGO FRAME: x forward, y left, z up, metres, origin on the GROUND. Every mount is
+#   [x, y, z, roll, pitch, yaw]   x/y/z in metres, angles in DEGREES, sensor pose expressed in that frame.
+# For now the origin is the point on the ground directly below the cameras -> the lidar is at x = -0.20.
+# If you would rather have the origin at the centre of the vehicle, add the camera's distance ahead of that centre to
+# every x below. THESE NUMBERS ARE GUESSES (about 60 cm high, lidar about 20 cm behind the cameras): the bridge
+# logs a ground-plane check every 15 s that tells you the height and tilt the LiDAR actually sees - copy that in.
+av_viz_bridge:
+  ros__parameters:
+    rate_hz: 10.0            # how often a world-state message is sent
+    ws_host: "0.0.0.0"       # reachable from the vehicle network, no password; 127.0.0.1 = this machine only
+    ws_port: 8765
+    ui_port: 8000            # also serve the web UI from this machine (0 = don't). Open http://<jetson>:8000/?ws=auto
+    # ui_dir: /path/to/folder  # the folder served as the UI (default: the project folder, the parent of bridge/)
+    # strict_settings: true    # a setting name the bridge does not know (a typo) is logged as an error at start-up; true = stop instead of carrying on (true/false only). Does not detect a YAML written under the wrong node name
+
+    lidar:
+      topic: /livox/lidar            # livox_ros_driver2 with xfer_format=0 (PointCloud2)
+      msg_type: pointcloud2          # or "custom" for xfer_format=1 (needs livox_ros_driver2 sourced; slower)
+      mount: [-0.20, 0.0, 0.60, 0.0, 0.0, 0.0]
+      max_points: 8000               # drawn per message; ~130 KB of JSON at 10 Hz. Raise it on a wired network
+      max_range: 40.0                # metres from the sensor, for the whole cloud (also the drawn points); lidar_objects.max_range below is a second limit: raise both to see farther
+      voxel: 0.25
+      ground_check_period: 15.0      # seconds; 0 = off
+
+    # Objects detected from the LiDAR cloud: ground removal, clustering, box fitting, class from size and height.
+    # Geometric, not learned: walls/hedges shaped like vehicles can appear as vehicles, and a cyclist seen side-on can
+    # look like a car. It needs roughly flat ground and a correct lidar.mount (see the ground check).
+    lidar_objects:
+      enabled: true
+      max_range: 40.0                # distance along the ground, detector only (lidar.max_range above is applied first)
+      keep_unknown: true             # also show things that look like nothing in particular (<= 6 m) as grey boxes
+      kinds: true                    # name what is not a vehicle: tree / bush / pole / structure (foliage-vs-solid is the only split backed by data)
+      vehicle_gate: true             # a cluster must look like a road vehicle to be labelled one: too tall, floating or too low = not a vehicle
+      vehicle_max_height: 3.6        # m: taller than this is not a vehicle (a bus is ~3.3 m; raise it for box trucks, up to about 4.3: sheds and building parts then pass too)
+      vehicle_evidence: true         # a vehicle label must also be earned by the 3-D shape of the points of one frame: not foliage, a flat-sided van/truck/bus, under 1.9 m for a car/suv,
+                                     # not pressed against something taller than a car (vehicle_evidence.py). Cuts the false vehicles on the campus recordings (which hold no vehicle) by roughly two thirds in the offline evaluation of the change; never tested on a REAL vehicle
+                                     # (a car parked within 2 m of a wall or tree line is shown as unknown). A bad value is logged and true is used. false = the footprint + gate rules only
+      # A vehicle class (car / suv / van / truck / bus) is a claim a LiDAR track has to earn over time: a box that looks like a vehicle for one frame is shown as a
+      # grey 'unknown' box until it has either moved at 3 m/s or more, or been read as a vehicle that does not look like foliage (flat faces), clear of other
+      # clusters and off building outlines, for about vehicle_evidence_seconds (a fast way: three readings in 0.4 s that all show a flat face and a clear gap).
+      # Until then the track is drawn as what was SEEN, not as a completed nominal-size vehicle: the box of the visible extent with its honest kind
+      # (tree / bush / structure / pole / unknown), nothing at all if that is tiny or lies on a building outline or a crown. A camera label that names a vehicle
+      # needs no such evidence. A PARKED vehicle is therefore drawn as a small visible-extent box for the first ~0.5 to 1 s after it is seen. A vehicle that parks closer than about 0.6 m
+      # to another object has no "clear gap" in most frames and earns its class later (up to ~1.7 s in the simulator) or, with foliage-like points, not at all. A vehicle class that was earned is
+      # lost again when less than half of the last 3 s looked like a vehicle; it is then earned anew from fresh readings only (no flapping between the two). A bad value here never stops
+      # the bridge: it logs an error and uses the default.
+      vehicle_evidence_time: true    # false = a vehicle class is shown as soon as the detector says so (the old behaviour)
+      vehicle_evidence_seconds: 0.7  # 0.2 to 10: how long a track has to look like a vehicle before the vehicle class is shown (shorter = more false vehicles; sized for a 10 Hz LiDAR: 3 readings under 0.3 s, 4 from 0.3 s)
+
+    # EXPERIMENTAL ground layer (OFF by default): paved vs grass/soil cells around the car, from the LiDAR's reflectivity
+    # (the PointCloud2 'intensity' field; the Livox driver must publish it). Sent as the optional "ground" field of the
+    # world-state message (an 80 x 48 grid of 0.5 m cells, ego frame) for the viewer to draw as a subtle layer.
+    # What it can and cannot do: it separates paved ground from grass/soil with a balanced accuracy of only about 0.8 on the
+    # project's own recordings (grass precision 0.1-0.4, about 0.5 = chance beyond ~16 m); it can NOT tell a footpath from a
+    # road (both are 'paved'); it is not a safety signal. Uncertain cells carry a 'lowscore' bit. It costs a few ms per cloud
+    # frame on a desktop (2-4x more on a Jetson, not measured): the status line shows it. It needs ego motion (odometry or
+    # ego.fixed_speed) to keep a picture while driving; without it the layer smears and the log says so.
+    ground:
+      enabled: false                 # true / false
+      rate_hz: 2.0                   # about how often the grid is attached to a message (0.5 to 10; rounded to the 10 Hz tick: 3.0 gives 3.3); the other messages mean 'no change'
+
+    # Building / facade outlines: the optional "structures" field of the world-state message. Instead of one box per LiDAR cluster,
+    # tall wall segments are collected over several frames in a ground-fixed map (needs the odometry, or ego.fixed_speed), fitted as
+    # straight lines and chained into ONE polyline per facade (an open line for the side the LiDAR sees; a closed ring only when every
+    # wall of it was seen from outside and the car was never inside; walls round the car, a courtyard or a car park, stay open lines).
+    # A LiDAR sees one side only: nothing behind a wall is drawn. Walls lower than structures.min_height (hedges, fences, low walls)
+    # are not outlined; the cloud is cut at 6 m (ego z < 6: the ego frame's origin is on the ground, so 6 m above the ground, not above the sensor), so the height of tall buildings is a lower bound. Only the part of an outline within
+    # 1.5 x max_range of the car is sent. Boxes that are only a piece of an outline are not tracked (structures.suppress; this is silent: a structure / unknown / pole / tree / bush box whose centre is within 1.0 m of an outline (0.7 m for tree and bush) and a CAR / SUV / VAN / TRUCK / BUS box whose centre is within 0.6 m of it are removed without a log line, so a vehicle parked against a wall can vanish as a box; the same test also drops a crown that lies on an outline). Cost on one
+    # desktop PC (Windows 11, 16 threads, Python 3.12, numpy 2.2.6, other jobs running; the Jetson was NOT measured): the layer's own
+    # update takes a mean of 6 ms per cloud frame on the six recorded windows (p99 13 ms, worst frame 17 ms). One segment fit is spread
+    # over about 8 frames; in a very built-up scene (about 100 tracked segments, the cap is 96) the worst frame was 17 ms against 270 -
+    # 380 ms before the tracker and the chain build were split up. The status line shows the layer's cost; a slower machine scales it.
+    # It sends nothing while the odometry is missing.
+    structures:
+      enabled: true                  # true / false
+      max_range: 40.0                # metres from the car (5 to 80): how far the evidence is used; the cloud itself stops at lidar.max_range. The map is sized from it (11 MB at 40, 30 MB at 80)
+      min_height: 3.4                # metres (2.0 to 5.5): a wall counts when its columns of returns are seen without a gap up to this height. Only 3.4 was measured on the recordings (2.5 gave more clutter, 2.0 was not run)
+      suppress: true                 # true = a lidar box that is a piece of an outline is not tracked / drawn, silently, including a vehicle-class box within 0.6 m of it (false: outline AND boxes)
+
+    # Tree crowns: foliage returns (1.5 m and more above the ground, scattering in all three directions) are accumulated over time in a
+    # ground-fixed grid (needs the odometry, or ego.fixed_speed), cut into crowns (h-maxima of the canopy's distance transform, radius
+    # prior 1 - 3.5 m, tree lines cut into pieces of about 5 m) and sent as ONE tree / bush box per crown with a stable id. The per-frame
+    # foliage boxes (one cluster = one box: 7 - 12 m blobs, new id with every view) that lie on a crown are not tracked (crowns.suppress).
+    # Needs lidar_objects.enabled. The layer's cost is shown in the status line (a fit is spread over about 10 frames). Crowns appear after about 3 to 5 s of looking at a tree,
+    # far ones later; a published crown box is at most max_side on a side. A crown on a building outline of the structures layer is not sent (structures.suppress).
+    crowns:
+      enabled: true                  # true / false
+      max_range: 30.0                # metres from the car (5 to 60): how far the foliage evidence is used and crowns are sent
+      suppress: true                 # true = a per-frame tree / bush box that lies on a crown is not tracked (false: crowns AND boxes)
+      suppress_vehicles: true        # true = a vehicle-class box (car, suv, van, truck, bus) that lies mostly on crowns is not tracked: in the two recordings every one of them was a hedge, a trunk row or a canopy. A car parked right under a canopy is lost to it (it was not found before either in the simulation)
+      min_radius: 1.0                # metres (0.3 to 3): a patch of foliage with a smaller equivalent radius is not a crown
+      max_radius: 3.5                # metres (1.5 to 10, larger than min_radius): a bigger canopy region is cut into several crowns
+      max_side: 5.0                  # metres (2 to 12): no crown box is longer or wider than this (the crown's centre and area are not changed); tracker.foliage_max_size does not cut crowns again
+      relief_overlap: 0.12           # 0 to 0.6: two neighbouring crowns whose boxes overlap by more than this share of the smaller box are both shrunk (to at most 55 % of their size); 0 = off
+      scatter_min: 0.30              # 0.05 to 0.6: a cell is foliage when the returns of its 1.5 m neighbourhood scatter in all three directions this much (sqrt(l3/l1)); higher = fewer rough facades pass, thinner crowns
+      wall_margin: 3.0               # metres (0 to 5): foliage evidence this near to a published building outline (structures layer) is not a crown (a rough facade scatters like foliage); needs structures.enabled
+      mass_min: 1.6                  # smoothed foliage returns per 0.5 m cell (0.2 to 20) that make canopy: lower = more / larger crowns, also in sparse far scans
+    # Tracker: the calm part between the LiDAR detector and the viewer. The foliage tidy looks after trees and bushes, which are fixed to the ground
+    # but are detected as boxes that turn, grow, split and vanish for seconds (about 110 ids a minute for 9 boxes on screen in the recordings).
+    # It drops fragments that lie inside a bigger tree box, deletes duplicate tree tracks, shows a
+    # tree only after foliage_min_hits detections, keeps an established fixed tree for foliage_coast seconds without a detection (the same id comes
+    # back), caps the published box at foliage_max_size and makes an old tree / structure call hard to overturn. It works on the boxes only
+    # (the points are not available there): the cap cuts a long box around its centre, which need not be the densest part of the foliage.
+    # A crown of the crowns layer is left to that layer: it is shown at once, never deleted as a duplicate (a per-frame box that lies on it is), drawn
+    # exactly as the layer made it (no extra smoothing) and kept at most 4 s without a detection.
+    tracker:
+      foliage_tidy: true             # true / false (false = the tracker as before; max_objects below holds either way)
+      foliage_max_size: 5.0          # metres (2 to 12): no published tree / bush box of a detection is longer or wider than this. A crown of the crown map is not cut here: crowns.max_side is its limit
+      foliage_min_hits: 12           # whole number (1 to 100): detections before a tree / bush is shown (12 = 1.2 s at 10 Hz); people, cones and vehicles are not held back
+      foliage_coast: 8.0             # seconds (0 to 30): an established, fixed tree / bush without a detection is kept this long
+      max_objects: 150               # whole number (0 to 5000, 0 = no limit): objects per message (also with foliage_tidy: false); over it foliage, structures and unknown objects go first, people, cones and vehicles last
+      grey_gate: true                # true / false (false = every unknown / small structure box is drawn as soon as it is tracked, as before). A bad value leaves it true. The outline / crown / wall rules need structures.enabled / crowns.enabled (with a layer off its rules are skipped)
+      grey_age: 1.5                  # seconds (0 to 30): how long a grey box with fewer than 25 points must live before it is drawn (boxes with 25 / 50 or more points wait 1.0 / 0.5 s, or this value when it is smaller; half of it in the car's path, there at most a quarter of the time to reach it). Lower = real small objects appear sooner and more fragments are drawn (not measured); 0 = no age is asked. It changes only the age rule. A bad value uses 1.5
+
+    # Camera labels: the ZED X One image goes through a 2D detector (YOLOX, onnxruntime) and its class (car, person,
+    # bicycle ...) is attached to the LiDAR box it lines up with. Needs: pip install onnxruntime, python3
+    # bridge/fetch_detector.py, the ZED wrapper running, and a camera mount that is roughly right (see the log's
+    # 'camera mount check'). Off unless enabled. Without it the classes come from the LiDAR shape alone.
+    labels:
+      enabled: false
+      # model: /path/to/yolox_tiny.onnx   # default: bridge/detector_models/yolox_tiny.onnx (fetch_detector.py puts it there)
+      provider: auto                 # auto = CUDA if onnxruntime has it, else CPU | cpu | cuda | tensorrt (builds an engine on the first start, minutes; cached in detector_models/trt_cache or labels.trt_cache)
+      threads: 2                     # CPU threads for the detector, so the LiDAR work keeps its share
+      max_fps: 5.0                   # pictures per second sent to the detector; 5 is plenty for labelling
+      image_topic: /zed/zed_node/rgb/color/rect/image          # the RECTIFIED image (rect), not raw
+      info_topic: /zed/zed_node/rgb/color/rect/camera_info
+      # The camera's BODY frame in the ego frame: x forward (out of the lens), y left, z up; metres and degrees. Same
+      # convention as lidar.mount. Guesses: at the origin, 60 cm up, looking straight ahead.
+      mount: [0.0, 0.0, 0.60, 0.0, 0.0, 0.0]
+      # intrinsics: [1000.0, 1000.0, 960.0, 600.0, 1920.0, 1200.0]   # fx, fy, cx, cy, width, height (all decimals); only if camera_info never arrives
+      min_score: 0.30                # detections below this are ignored
+      # iou_min: 0.25                 # least overlap between a LiDAR box and a detection for a match (0.40 when the camera and the LiDAR disagree on the kind of object)
+      max_depth: 60.0                # LiDAR objects farther than this (m) are not judged by the camera
+      # What to do with a LiDAR object the camera clearly should see but never detects (a wall, a hedge, a post):
+      #   keep    = leave the LiDAR's class alone (default: the detector also misses real things at night / far away)
+      #   unknown = show it as a grey 'unknown' box        drop = do not show it
+      unconfirmed: keep
+      miss_limit: 8                  # detector frames in clear view without a match before 'unconfirmed' applies (whole number, 1 or more; anything else logs an error and uses 8)
+      latency: 0.0                   # extra seconds to move the picture back in time, if the labels lag moving objects
+      # trt_cache: /path/to/folder    # only for provider: tensorrt: where the engine is cached (default: next to the model, in trt_cache)
+
+    ego:
+      length: 4.7                    # the vehicle's declared footprint: (plus 0.15 m all round) it is the box inside which the bridge removes its own LiDAR returns below 2 m (set to your vehicle)
+      width: 1.95                    # NOTE: the viewer now draws the project owner's go-kart (models/gokart.glb, 1.653 x 1.295 m) at its TRUE size, whatever length / width say; it does not stretch it to them.
+                                     # With the kart drawn, the lead-gap label is measured from the DRAWN kart's nose (0.827 m ahead of the centre) whatever length is sent, so the 4.7 default does not misplace it.
+                                     # For the go-kart still set these to its real footprint (length 1.65, width 1.3): that is what the self-return filter uses (changing them changes which returns the detector sees).
+                                     # The 4.7 x 1.95 defaults are a car's: they drop returns up to 2.5 m ahead and behind the origin. (Sedan fallback: the viewer ignores a length under 2.5 m or a width under 1.2 m.)
+      odom_source: kiss_icp          # kiss_icp = LiDAR odometry inside the bridge (pip install "kiss-icp>=1.3.0")
+                                     # topic = any nav_msgs/Odometry, e.g. FAST-LIO's /Odometry (see odom_topic)
+      odom_topic: /Odometry          # used when odom_source: topic. FAST-LIO: /Odometry. ZED stereo: /zed/zed_node/odom
+      odom_frame: lidar              # whose pose the topic reports: lidar (also FAST-LIO's IMU frame) or camera
+      odom_camera: zed               # which camera mount to use when odom_frame: camera
+      fixed_speed: -1.0              # >= 0 overrides everything with a constant speed (m/s), for testing; -1 = measure it
+      predict_path: true             # draw a path arc from the measured yaw rate
+      kiss_max_range: 50.0
+      kiss_voxel: 0.5                # lower (0.3) if the odometry drifts on sparse scans
+      kiss_deskew: true
+      kiss_threads: 4
+
+    zed:
+      objects_enabled: false         # true only for a stereo / virtual-stereo ZED running object detection
+      # 'differentiate' (default): velocity from tracked positions - does not depend on how the ZED defines velocity.
+      # 'zed_absolute' / 'zed_relative': use the SDK's velocity, taken as over-ground / relative to the moving camera.
+      velocity_source: differentiate
+      min_confidence: 0.0            # ZED scale is 1-99 (e.g. 50.0), not 0-1
+      drop_classes: ["bag", "electronics", "fruitvegetable", "sport"]   # write them lower-case with no spaces or underscores: the ZED's label is lower-cased and stripped before it is compared with these
+
+    # Only read when zed.objects_enabled: one entry per ZED object-detection topic. A calibrated virtual-stereo pair of
+    # ZED X One is ONE camera; two separate stereo ZED X are two entries, e.g. cameras: ["zed_left", "zed_right"].
+    cameras: ["zed"]
+    camera:
+      zed:
+        topic: /zed/zed_node/obj_det/objects
+        mount: [0.0, 0.0, 0.60, 0.0, 0.0, 0.0]   # the camera's LEFT optical-centre frame (<name>_left_camera_frame)
+      # zed_left:
+      #   topic: /zed_left/zed_node/obj_det/objects
+      #   mount: [0.0,  0.15, 0.60, 0.0, 0.0,  20.0]
+      # zed_right:
+      #   topic: /zed_right/zed_node/obj_det/objects
+      #   mount: [0.0, -0.15, 0.60, 0.0, 0.0, -20.0]

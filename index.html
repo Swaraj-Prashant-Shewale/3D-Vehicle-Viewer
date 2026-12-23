@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AV Surround Visualiser</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #0a0c10; overflow: hidden;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #e8ebf0; user-select: none; }
+  #view { position: fixed; top: 0; bottom: 0; right: 0; left: 0; }
+  body.video #view { left: 50%; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #hud { position: absolute; inset: 0; pointer-events: none; }
+  #video { display: none; position: fixed; top: 0; bottom: 0; left: 0; width: 50%; background: #000; border-right: 1px solid rgba(255,255,255,.12); }
+  body.video #video { display: block; }
+  #vid { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #vidnote { position: absolute; left: 12px; bottom: 12px; font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(20,24,30,.75); opacity: .8; }
+  #speedbox { position: absolute; top: 22px; left: 50%; transform: translateX(-50%); text-align: center; }
+  #speed { font-size: 64px; font-weight: 300; line-height: 1; letter-spacing: -1px; }
+  #unit { font-size: 13px; opacity: .55; letter-spacing: 2px; margin-top: 4px; }
+  #gear { position: absolute; top: 34px; left: 28px; display: flex; gap: 14px; font-size: 18px; opacity: .85; }
+  #gear span { opacity: .35; } #gear span.on { opacity: 1; font-weight: 600; }
+  #status { position: absolute; top: 28px; right: 28px; font-size: 12px; padding: 6px 12px; border-radius: 999px;
+    background: rgba(255,255,255,.08); letter-spacing: .5px; white-space: nowrap; max-width: calc(50vw - 90px); overflow: hidden; text-overflow: ellipsis; }
+  #status.live { background: rgba(52,209,122,.18); color: #7be3a6; }
+  #status.bad { background: rgba(255,59,48,.2); color: #ff8a80; }
+  #help { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); font-size: 12px; opacity: .4; white-space: nowrap; }
+  #lead { position: absolute; padding: 3px 9px; border-radius: 999px; font-size: 13px; background: rgba(20,24,30,.75);
+    border: 1px solid rgba(255,255,255,.25); transform: translate(-50%, -100%); display: none; }
+  #lead.amber { border-color: #ffb020; color: #ffd27a; } #lead.red { border-color: #ff3b30; color: #ff8a80; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js" } }
+</script>
+</head>
+<body>
+<div id="video"><canvas id="vid"></canvas><div id="vidnote">camera video (B: hide)</div></div>
+<div id="view">
+<canvas id="c"></canvas>
+<div id="hud">
+  <div id="gear"><span>P</span><span>R</span><span>N</span><span class="on">D</span></div>
+  <div id="speedbox"><div id="speed">0</div><div id="unit">KM/H</div></div>
+  <div id="status">SIM</div>
+  <div id="help">drag: orbit · wheel: zoom · V: view · P: point cloud · G: ground · B: video · U: units · double-click: reset</div>
+</div>
+<div id="lead"></div>
+</div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
