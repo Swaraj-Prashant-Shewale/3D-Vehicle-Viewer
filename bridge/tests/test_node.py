@@ -1707,5 +1707,166 @@ class StructuresLayerTest(unittest.TestCase):
                 node.server.stop()
 
 
+class OriginSettingsTest(unittest.TestCase):
+    """ws_check_origin / ws_origins / ws_hosts as the node reads them and hands them to the WebSocket server.
+    Ports PORT + 95 .. 104 (the highest offset of the rest of the file is 85)."""
+
+    _free = staticmethod(GroundLayerTest._free)
+
+    def node(self, offset, **kw):
+        self.assertTrue(self._free(PORT + offset), f"port {PORT + offset} did not become free")
+        ros_stubs.FakeNode.overrides = {"ws_host": "127.0.0.1", "ws_port": PORT + offset, "ui_port": 0, **kw}
+        node = ros2_bridge.Bridge()
+        self.addCleanup(node.server.stop)
+        return node
+
+    @staticmethod
+    def lines(node, level, word):
+        return [m for lvl, m in node.get_logger().lines if lvl == level and word in m]
+
+    def info_line(self, node):
+        return [m for lvl, m in node.get_logger().lines if lvl == "info" and m.startswith("WebSocket on")][0]
+
+    def test_the_names_are_known_settings(self):
+        for name in ("ws_check_origin", "ws_origins", "ws_hosts"):
+            self.assertIn(name, ros2_bridge.KNOWN_SETTINGS)
+
+    def test_defaults_mean_the_check_is_on_with_no_extras(self):
+        node = self.node(95)
+        s = node.server
+        self.assertEqual((s.origin_check, s.origins, s.hosts), (True, (), ()))
+        self.assertTrue(self.info_line(node).endswith("   origin check: on (extra origins 0, extra hosts 0)"), self.info_line(node))
+        self.assertEqual([l for l in node.get_logger().lines if l[0] == "error" and ("ws_check_origin" in l[1] or "ws_origins" in l[1] or "ws_hosts" in l[1])], [])
+        self.assertEqual([l for l in node.get_logger().lines if "WARNING" in l[1].upper() and "origin" in l[1]], [])
+
+    def test_settings_reach_the_server_normalised(self):
+        node = self.node(96, ws_origins=["http://192.168.1.20:8000", "HTTP://Viewer.Example.:80/", "http://192.168.1.20:8000"], ws_hosts=["Bridge.Example.", "car"])
+        s = node.server
+        self.assertEqual((s.origin_check, s.origins, s.hosts), (True, ("http://192.168.1.20:8000", "http://viewer.example"), ("bridge.example", "car")))
+        self.assertIn("origin check: on (extra origins 2, extra hosts 2)", self.info_line(node))
+        self.assertEqual(self.lines(node, "error", "ws_"), [])
+
+    def test_the_check_can_be_switched_off_and_says_so(self):
+        for value in (False, "false", " FALSE "):
+            node = self.node(97, ws_check_origin=value)
+            self.assertFalse(node.server.origin_check, value)
+            self.assertTrue(self.info_line(node).endswith("   origin check: OFF"), self.info_line(node))
+            self.assertTrue(self.lines(node, "error", "ws_check_origin is false"), node.get_logger().lines)  # the server's one start-up warning
+            node.server.stop()
+            self.assertTrue(self._free(PORT + 97))
+        node = self.node(97, ws_check_origin=True)
+        self.assertTrue(node.server.origin_check)
+        self.assertEqual(self.lines(node, "error", "ws_check_origin"), [])
+
+    def test_a_bad_ws_check_origin_keeps_the_check_on_and_is_reported(self):
+        for i, bad in enumerate(("maybe", "off", "no", "0", "", 0, 1, 0.0, [False], ["false"], {"a": False}, float("nan"), "fals", "falsee")):
+            node = self.node(98, ws_check_origin=bad)
+            node.server.stop()
+            self.assertTrue(node.server.origin_check, bad)
+            self.assertTrue(self.info_line(node).endswith("   origin check: on (extra origins 0, extra hosts 0)"), (bad, self.info_line(node)))
+            errs = self.lines(node, "error", "ws_check_origin")
+            self.assertEqual(len(errs), 1, (bad, errs))
+            self.assertIn("stays ON", errs[0])
+            self.assertTrue(self._free(PORT + 98))
+
+    def test_a_bad_list_is_reported_and_ignored(self):
+        for name, key in (("ws_origins", "ws_origins"), ("ws_hosts", "ws_hosts")):
+            for bad in ("http://192.168.1.20:8000", "jetson", 5, 1.5, True, {"a": 1}, float("nan")):
+                node = self.node(99, **{name: bad})
+                node.server.stop()
+                self.assertEqual((node.server.origin_check, node.server.origins, node.server.hosts), (True, (), ()), (name, bad))
+                errs = self.lines(node, "error", key)
+                self.assertEqual(len(errs), 1, (name, bad, errs))
+                self.assertIn("use a list", errs[0])
+                self.assertTrue(self._free(PORT + 99))
+
+    def test_a_bad_entry_is_reported_and_skipped_the_good_ones_stay(self):
+        bad_origins = (5, None, True, 1.5, "", " ", "evil.example", "//evil.example", "http://evil.example/path", "http://localhost@evil.example", "*", "http://*.example",
+                       "http://evil.example:99999", "ftp://evil.example", ["http://evil.example"], "http://evil.example http://other.example", "NULL", "file://",
+                       "http\u017f://evil.example")   # U+017F folds to "s" in a case-insensitive Unicode match: still just a bad entry
+        node = self.node(100, ws_origins=[*bad_origins[:9], "http://ok.example:81", *bad_origins[9:]], ws_hosts=["ok.example"])
+        node.server.stop()
+        self.assertEqual(node.server.origins, ("http://ok.example:81",))
+        self.assertEqual(node.server.hosts, ("ok.example",))
+        self.assertTrue(node.server.origin_check)
+        errs = self.lines(node, "error", "ws_origins")
+        self.assertEqual(len(errs), len(bad_origins), errs)
+        self.assertTrue(all("not valid" in e and "skipped" in e for e in errs), errs)
+        self.assertIn("origin check: on (extra origins 1, extra hosts 1)", self.info_line(node))
+        self.assertTrue(self._free(PORT + 100))
+        bad_hosts = (5, None, True, "", " ", "evil.example:8765", "http://evil.example", "http://evil.example/", "*.example", "evil.example/", "evil.example ", "::1", "[::1]:80",
+                     "a b", "évil.example", ["x"])
+        node = self.node(100, ws_hosts=[*bad_hosts[:5], "Ok.Example", "[::1]", *bad_hosts[5:]])
+        node.server.stop()
+        self.assertEqual(node.server.hosts, ("ok.example", "[::1]"))
+        errs = self.lines(node, "error", "ws_hosts")
+        self.assertEqual(len(errs), len(bad_hosts), errs)
+        self.assertTrue(all("not valid" in e and "skipped" in e for e in errs), errs)
+
+    def test_a_very_long_bad_entry_does_not_flood_the_log(self):
+        node = self.node(101, ws_origins=["http://" + "a" * 50000], ws_hosts=["h" * 50000, "http://" + "b" * 50000])
+        node.server.stop()
+        for lvl, m in node.get_logger().lines:
+            self.assertLess(len(m), 1200, m[:100])
+        self.assertEqual(len(self.lines(node, "error", "ws_origins")), 1)
+        self.assertEqual(len(self.lines(node, "error", "ws_hosts")), 2)
+        self.assertEqual((node.server.origins, node.server.hosts), ((), ()))
+
+    def test_listing_null_is_allowed_but_warned_about(self):
+        node = self.node(102, ws_origins=["null", "http://ok.example"])
+        node.server.stop()
+        self.assertEqual(node.server.origins, ("null", "http://ok.example"))
+        self.assertTrue(self.lines(node, "warn", "null"), node.get_logger().lines)
+        self.assertEqual(self.lines(node, "error", "ws_origins"), [])
+
+    def test_the_shipped_yaml_documents_the_three_settings_and_keeps_the_default_on(self):
+        path = os.path.join(HERE, "..", "bridge_params.yaml")
+        with open(path, "rb") as f:
+            raw = f.read()
+        self.assertEqual(raw.count(b"\r\n"), raw.count(b"\n"), "the file keeps its CRLF line endings")
+        text = raw.decode("utf-8")
+        for name in ("ws_check_origin", "ws_origins", "ws_hosts"):
+            self.assertIn(name, text)
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML not installed")
+        given = yaml.safe_load(text)["av_viz_bridge"]["ros__parameters"]
+        self.assertIs(given["ws_check_origin"], True)
+        self.assertNotIn("ws_origins", given)  # the list examples are comments
+        self.assertNotIn("ws_hosts", given)
+        self.assertEqual(given["ws_host"], "0.0.0.0")  # the bind address default is unchanged
+
+    # ---- end to end: the node's own server, a real handshake
+    def connect(self, offset, origin):
+        import websockets
+
+        async def go():
+            async with websockets.connect(f"ws://127.0.0.1:{PORT + offset}", origin=origin) as ws:
+                try:
+                    return "frame", await asyncio.wait_for(ws.recv(), 3)
+                except websockets.exceptions.ConnectionClosed as e:
+                    return "closed", e.rcvd.code
+        return asyncio.run(go())
+
+    def test_a_page_from_another_origin_cannot_read_the_nodes_feed(self):
+        node = self.node(103, ws_origins=["http://viewer.example:8080"])
+        node.server.broadcast('{"t":1}')
+        self.assertEqual(self.connect(103, None), ("frame", '{"t":1}'))  # a script
+        self.assertEqual(self.connect(103, "http://localhost:8000"), ("frame", '{"t":1}'))  # this machine's own UI
+        self.assertEqual(self.connect(103, "http://viewer.example:8080"), ("frame", '{"t":1}'))  # listed
+        for origin in ("http://evil.example", "http://192.168.1.77:8000", "null", "http://viewer.example", "https://viewer.example:8080"):
+            self.assertEqual(self.connect(103, origin), ("closed", 1008), origin)
+        self.assertEqual(node.server.refused, 5)
+        self.assertEqual(len(self.lines(node, "error", "refused a WebSocket connection")), 5)
+
+    def test_with_the_check_off_every_page_can_read_the_feed(self):
+        node = self.node(104, ws_check_origin=False)
+        node.server.broadcast('{"t":2}')
+        for origin in (None, "http://evil.example", "null", "file://"):
+            self.assertEqual(self.connect(104, origin), ("frame", '{"t":2}'), origin)
+        self.assertEqual(node.server.refused, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

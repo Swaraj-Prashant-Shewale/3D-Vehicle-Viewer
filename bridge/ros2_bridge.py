@@ -44,7 +44,7 @@ import vehicle_evidence  # noqa: E402
 import crowns  # noqa: E402
 import grey_gate  # noqa: E402
 from camera_geometry import CameraModel, Intrinsics  # noqa: E402
-from feed_server import FeedServer  # noqa: E402
+from feed_server import FeedServer, normalise_host, normalise_origin  # noqa: E402
 
 try:
     from rcl_interfaces.msg import ParameterDescriptor
@@ -79,6 +79,7 @@ class ConfigError(Exception):
 # with the `self.P("...")` calls below and with bridge_params.yaml. Per-camera names are camera.<name>.topic / .mount.
 KNOWN_SETTINGS = frozenset("""
     rate_hz ws_host ws_port ui_port ui_dir strict_settings cameras
+    ws_check_origin ws_origins ws_hosts
     lidar.topic lidar.msg_type lidar.mount lidar.max_points lidar.max_range lidar.voxel lidar.ground_check_period
     ground.enabled ground.rate_hz
     structures.enabled structures.max_range structures.min_height structures.suppress
@@ -140,7 +141,10 @@ class Bridge(Node):
         if ui_port and not os.path.isfile(os.path.join(ui_dir, "index.html")):
             self.get_logger().warn(f"ui_dir {ui_dir!r} has no index.html: the built-in UI on port {ui_port} will answer 404 "
                                    "(the WebSocket feed is not affected). Fix ui_dir, or set ui_port: 0")
-        self.server = FeedServer(host, port, ui_dir, ui_port, log=lambda m: self.get_logger().error(m))
+        check_origin, origins, hosts = self._origin_settings()
+        self._origin_note = f"origin check: on (extra origins {len(origins)}, extra hosts {len(hosts)})" if check_origin else "origin check: OFF"
+        self.server = FeedServer(host, port, ui_dir, ui_port, log=lambda m: self.get_logger().error(m),
+                                 origin_check=check_origin, origins=origins, hosts=hosts)
         try:
             self.server.start()
         except RuntimeError as e:  # port in use, websockets missing, ...
@@ -154,7 +158,7 @@ class Bridge(Node):
     def _setup(self, lidar_type, odom_source, odom_frame, vsrc, host, port, ui_port):
         shown = "<this-host>" if host in ("0.0.0.0", "::") else host
         auto = "?ws=auto" + (f"&wsport={port}" if port != 8765 else "")
-        self.get_logger().info(f"WebSocket on ws://{shown}:{port}" + (f"   UI: http://{shown}:{ui_port}/{auto}" if ui_port else ""))
+        self.get_logger().info(f"WebSocket on ws://{shown}:{port}" + (f"   UI: http://{shown}:{ui_port}/{auto}" if ui_port else "") + f"   {self._origin_note}")
 
         qos = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST, depth=3)
         self.counts = {"lidar": 0, "odom": 0}
@@ -928,6 +932,40 @@ class Bridge(Node):
         if not all(isinstance(v, str) for v in vals):
             raise ConfigError(f"{name}: {_shown(vals)} is not valid; use a list of text, e.g. [\"bag\", \"sport\"]")
         return tuple(vals)
+
+    def _origin_settings(self):
+        """ws_check_origin, ws_origins, ws_hosts -> (check on, origins, hosts). A bad value is logged as an error naming the setting and never
+        stops the node or turns the check off: a bad ws_check_origin leaves it ON, a bad list is ignored, a bad entry is skipped."""
+        log = self.get_logger()
+        try:
+            on = self._flag("ws_check_origin", True)
+        except ConfigError as e:
+            log.error(f"{e}: the origin check stays ON")
+            on = True
+        lists = []
+        for name, normalise, read in (("ws_origins", normalise_origin, lambda: self._seq("ws_origins", [], '["http://192.168.1.20:8000"]')),
+                                      ("ws_hosts", normalise_host, lambda: self._seq("ws_hosts", [], '["bridge.example.org"]'))):
+            try:
+                vals = read()
+            except ConfigError as e:
+                log.error(f"{e}: ignoring it")
+                vals = []
+            good = []
+            for v in vals:
+                try:
+                    norm = normalise(v) if isinstance(v, str) else None
+                except Exception:   # whatever the text is, it is a bad entry and never stops the node
+                    norm = None
+                if norm is None:
+                    log.error(f"{name}: {_shown(v)} is not valid; an entry is "
+                              + ("a full origin such as \"http://192.168.1.20:8000\" (scheme, host, port; no path)" if name == "ws_origins"
+                                 else "a host name or address without port, such as \"bridge.example.org\"") + ": skipped")
+                else:
+                    good.append(norm)
+            lists.append(tuple(dict.fromkeys(good)))
+        if "null" in lists[0]:
+            log.warn("ws_origins lists \"null\": every file:// page, sandboxed frame and redirected page may read the feed (unsafe)")
+        return on, lists[0], lists[1]
 
     def _mount(self, name, default) -> "core.Mount":
         vals = self._seq(name, default, "[x, y, z, roll, pitch, yaw]")

@@ -11,6 +11,7 @@
 # The structures.* settings behave like that too: a bad structures.enabled leaves the layer off, a bad number uses its default.
 # So does lidar_objects.vehicle_evidence: a bad value is logged and true (the default) is used.
 # So do the crowns.* settings.
+# So do ws_check_origin, ws_origins and ws_hosts: a bad ws_check_origin leaves the origin check ON, a bad list is ignored, a bad entry is skipped (the log says so).
 # So do the tracker.* settings: a bad tracker.foliage_tidy switches the foliage tidy off, a bad number uses its default (a bad tracker.grey_gate leaves the grey gate ON).
 #
 # FOUR BEHAVIOURS ARE ON BY DEFAULT, each with an off switch (none has been tried on a real vehicle):
@@ -42,6 +43,14 @@ av_viz_bridge:
     ws_host: "0.0.0.0"       # reachable from the vehicle network, no password; 127.0.0.1 = this machine only
     ws_port: 8765
     ui_port: 8000            # also serve the web UI from this machine (0 = don't). Open http://<jetson>:8000/?ws=auto
+    ws_check_origin: true    # refuse a WebSocket connection from a web page that is not this machine's own or served by this bridge (true/false).
+                             # Stops any web page in a browser that can reach the bridge from reading the feed. Not a password: a script without an
+                             # Origin header (a python script, for example) still connects. false = no check (any web page can read the feed)
+    # ws_origins: ["http://192.168.1.20:8000"]  # more pages allowed to read the feed, each a full origin: scheme://host:port, no path (e.g. a viewer
+                             # served by another machine). "null" (file:// pages, sandboxed frames) can be listed but allows every such page: unsafe
+    # ws_hosts: ["bridge.example.org"]  # host names, besides IP addresses, localhost, names without a dot and *.local, that the bridge may be
+                             # reached by from a page it served itself (http://<name>:8000/?ws=auto). Without it that page is refused.
+                             # A name with a domain suffix needs it: "jetson.lan", "pc.fritz.box", "jetson.example.com" (a short "jetson" or "jetson.local" does not)
     # ui_dir: /path/to/folder  # the folder served as the UI (default: the project folder, the parent of bridge/)
     # strict_settings: true    # a setting name the bridge does not know (a typo) is logged as an error at start-up; true = stop instead of carrying on (true/false only). Does not detect a YAML written under the wrong node name
 
